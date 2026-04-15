@@ -1,12 +1,11 @@
-"""LangGraph-based investigation agent graph."""
+"""LangGraph-based investigation agent — powered by Groq (free tier)."""
 
 from __future__ import annotations
 
-import uuid
 from typing import Annotated, Any, TypedDict
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
-from langchain_openai import ChatOpenAI
+from langchain_groq import ChatGroq
 from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
@@ -38,37 +37,44 @@ class InvestigationState(TypedDict):
 
 
 # ---------------------------------------------------------------------------
+# LLM factory
+# ---------------------------------------------------------------------------
+
+
+def _build_llm() -> ChatGroq:
+    settings = get_settings()
+    return ChatGroq(
+        model=settings.groq_model,
+        temperature=settings.agent_temperature,
+        api_key=settings.groq_api_key,
+        # Groq is very fast — no need to tune max_tokens aggressively
+        max_tokens=4096,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Nodes
 # ---------------------------------------------------------------------------
 
 
-def _build_llm() -> ChatOpenAI:
-    settings = get_settings()
-    return ChatOpenAI(
-        model=settings.openai_model,
-        temperature=settings.agent_temperature,
-        api_key=settings.openai_api_key,
-    )
-
-
 def agent_node(state: InvestigationState) -> dict[str, Any]:
-    """Core reasoning node — LLM decides next action or concludes."""
-    settings = get_settings()
+    """Core reasoning node — Groq LLM decides next action or concludes."""
     llm = _build_llm()
     tools = get_investigation_tools()
     llm_with_tools = llm.bind_tools(tools)
 
     if not state["messages"]:
         # First call — inject system prompt + incident context
-        system_msg = HumanMessage(
+        initial_msg = HumanMessage(
             content=(
                 f"{SYSTEM_PROMPT}\n\n"
-                f"Incident: {state['incident_title']}\n"
-                f"Severity: {state['incident_severity']}\n"
-                f"Description: {state['incident_description']}"
+                f"**Incident:** {state['incident_title']}\n"
+                f"**Severity:** {state['incident_severity']}\n"
+                f"**Description:** {state['incident_description']}\n\n"
+                "Begin your investigation. What is your first observation and action?"
             )
         )
-        messages = [system_msg]
+        messages = [initial_msg]
     else:
         messages = state["messages"]
 
@@ -86,15 +92,15 @@ def agent_node(state: InvestigationState) -> dict[str, Any]:
 
 
 def should_continue(state: InvestigationState) -> str:
-    """Routing function — tool calls → tools node, else → end."""
+    """Routing: tool calls → tools node, otherwise → end."""
     if state["step_count"] >= state["max_steps"]:
         logger.info("agent_max_steps_reached", incident_id=state["incident_id"])
-        return END
+        return str(END)
 
     last_message = state["messages"][-1]
     if isinstance(last_message, AIMessage) and last_message.tool_calls:
         return "tools"
-    return END
+    return str(END)
 
 
 # ---------------------------------------------------------------------------
@@ -106,7 +112,7 @@ def build_investigation_graph() -> Any:
     tools = get_investigation_tools()
     tool_node = ToolNode(tools)
 
-    graph = StateGraph(InvestigationState)
+    graph: StateGraph = StateGraph(InvestigationState)
     graph.add_node("agent", agent_node)
     graph.add_node("tools", tool_node)
 
@@ -117,7 +123,7 @@ def build_investigation_graph() -> Any:
     return graph.compile()
 
 
-# Singleton compiled graph (re-used across requests)
+# Compiled graph singleton — built once per process
 _graph: Any = None
 
 

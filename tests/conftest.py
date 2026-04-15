@@ -3,18 +3,39 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import AsyncGenerator, Generator
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
-import pytest_asyncio
-from httpx import AsyncClient
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from incidentiq.api.main import create_app
-from incidentiq.api.deps import get_db_session
-from incidentiq.db.models import Base
+# ---------------------------------------------------------------------------
+# Inject test environment BEFORE any app imports so Settings() validation
+# does not fail when no real .env is present or has placeholder values.
+# ---------------------------------------------------------------------------
+os.environ["SECRET_KEY"] = "test-secret-key-minimum-32-chars!!"
+os.environ["GROQ_API_KEY"] = "gsk-test-placeholder-key-not-real-xxxxx"
+os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
+os.environ["REDIS_URL"] = "redis://localhost:6379/0"
+os.environ["CELERY_BROKER_URL"] = "redis://localhost:6379/1"
+os.environ["CELERY_RESULT_BACKEND"] = "redis://localhost:6379/2"
+
+# Clear the settings cache so the overrides above take effect
+from incidentiq.core.config import get_settings  # noqa: E402
+
+get_settings.cache_clear()
+import pytest_asyncio  # noqa: E402
+from httpx import ASGITransport, AsyncClient  # noqa: E402
+from sqlalchemy.ext.asyncio import (  # noqa: E402
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+
+from incidentiq.api.main import create_app  # noqa: E402
+from incidentiq.db.models import Base  # noqa: E402
+from incidentiq.db.session import get_db_session  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # In-memory SQLite for tests (no Postgres required)
@@ -57,7 +78,7 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
 
     app.dependency_overrides[get_db_session] = override_get_db
 
-    async with AsyncClient(app=app, base_url="http://test") as ac:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         yield ac
 
 
@@ -86,9 +107,7 @@ def mock_openai() -> Generator[AsyncMock, None, None]:
     with patch("openai.AsyncOpenAI") as mock:
         instance = mock.return_value
         instance.embeddings.create = AsyncMock(
-            return_value=AsyncMock(
-                data=[AsyncMock(embedding=[0.1] * 1536)]
-            )
+            return_value=AsyncMock(data=[AsyncMock(embedding=[0.1] * 384)])
         )
         instance.chat.completions.create = AsyncMock(
             return_value=AsyncMock(

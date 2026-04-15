@@ -3,7 +3,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, PostgresDsn, RedisDsn
+from pydantic import Field, RedisDsn
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,25 +21,25 @@ class Settings(BaseSettings):
     app_port: int = 8000
     secret_key: str = Field(..., min_length=32)
 
-    # Database
-    database_url: PostgresDsn = Field(
-        default="postgresql+asyncpg://incidentiq:incidentiq@localhost:5432/incidentiq"
-    )
+    # Database (str allows sqlite+aiosqlite:// in tests, postgres+asyncpg:// in prod)
+    database_url: str = "postgresql+asyncpg://incidentiq:incidentiq@localhost:5433/incidentiq"
     db_pool_size: int = 10
     db_max_overflow: int = 20
 
     # Redis
-    redis_url: RedisDsn = Field(default="redis://localhost:6379/0")
+    redis_url: RedisDsn = Field(default="redis://localhost:6379/0")  # type: ignore[assignment]
 
     # Celery
     celery_broker_url: str = "redis://localhost:6379/1"
     celery_result_backend: str = "redis://localhost:6379/2"
 
-    # OpenAI
-    openai_api_key: str = Field(..., min_length=10)
-    openai_model: str = "gpt-4o"
-    openai_embedding_model: str = "text-embedding-3-small"
-    openai_embedding_dimensions: int = 1536
+    # Groq (free LLM API — https://console.groq.com)
+    groq_api_key: str = Field(..., min_length=10)
+    groq_model: str = "llama-3.3-70b-versatile"
+
+    # Sentence-Transformers (local embeddings — no API key needed)
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_dimensions: int = 384  # all-MiniLM-L6-v2 output size
 
     # Investigation Agent
     agent_max_iterations: int = 10

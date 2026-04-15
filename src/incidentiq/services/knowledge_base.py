@@ -1,28 +1,38 @@
-"""Knowledge base service — pgvector similarity search over past incidents."""
+"""Knowledge base service — fastembed (ONNX, local, zero cost) + pgvector search."""
 
-from typing import Any
+from __future__ import annotations
 
-import numpy as np
-from openai import AsyncOpenAI
+from typing import Any, cast
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from incidentiq.core.config import get_settings
 from incidentiq.core.exceptions import EmbeddingError, KnowledgeBaseError
 from incidentiq.core.logging import get_logger
-from incidentiq.db.models import PastIncident
 
 logger = get_logger(__name__)
 
-_openai_client: AsyncOpenAI | None = None
+# ---------------------------------------------------------------------------
+# Singleton embedding model — loaded once, reused across all requests.
+# fastembed uses ONNX runtime (no PyTorch), downloads model on first call (~50MB).
+# all-MiniLM-L6-v2 → 384-dim vectors, fast on CPU.
+# ---------------------------------------------------------------------------
+_embedding_model: Any = None
 
 
-def _get_openai() -> AsyncOpenAI:
-    global _openai_client
-    if _openai_client is None:
-        settings = get_settings()
-        _openai_client = AsyncOpenAI(api_key=settings.openai_api_key)
-    return _openai_client
+def _get_embedding_model() -> Any:
+    global _embedding_model
+    if _embedding_model is None:
+        try:
+            from fastembed import TextEmbedding
+
+            settings = get_settings()
+            _embedding_model = TextEmbedding(model_name=settings.embedding_model)
+            logger.info("embedding_model_loaded", model=settings.embedding_model)
+        except Exception as exc:
+            raise EmbeddingError(f"Failed to load fastembed model: {exc}") from exc
+    return _embedding_model
 
 
 class KnowledgeBaseService:
@@ -30,33 +40,36 @@ class KnowledgeBaseService:
         self._db = db
         self._settings = get_settings()
 
-    async def embed_text(self, text: str) -> list[float]:
-        """Generate an embedding vector for the given text."""
+    def embed_text_sync(self, input_text: str) -> list[float]:
+        """Generate a 384-dim embedding using fastembed (ONNX, CPU-native)."""
         try:
-            client = _get_openai()
-            response = await client.embeddings.create(
-                input=text,
-                model=self._settings.openai_embedding_model,
-                dimensions=self._settings.openai_embedding_dimensions,
-            )
-            return response.data[0].embedding
+            model = _get_embedding_model()
+            # fastembed.embed() returns a generator of numpy arrays
+            vectors = list(model.embed([input_text]))
+            return cast(list[float], vectors[0].tolist())
         except Exception as exc:
-            raise EmbeddingError(f"Failed to generate embedding: {exc}") from exc
+            raise EmbeddingError(f"Embedding generation failed: {exc}") from exc
+
+    async def embed_text(self, input_text: str) -> list[float]:
+        """Async wrapper — runs fastembed in a thread so the event loop stays free."""
+        import asyncio
+
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(None, self.embed_text_sync, input_text)
 
     async def search_similar_incidents(
         self,
         query_embedding: list[float],
         top_k: int = 5,
-        similarity_threshold: float = 0.7,
+        similarity_threshold: float = 0.6,
     ) -> list[dict[str, Any]]:
         """
-        cosine-similarity search over past_incidents using pgvector.
-
-        Returns top_k results above the similarity threshold, sorted by
-        descending similarity.
+        Cosine-similarity search over past_incidents using pgvector <=> operator.
+        Returns up to top_k results above similarity_threshold.
         """
         try:
-            # pgvector cosine distance: 1 - (a <=> b)
+            # Cast the embedding param explicitly — avoids SQLAlchemy confusing
+            # :param_name with PostgreSQL's ::type cast syntax.
             stmt = text(
                 """
                 SELECT
@@ -68,11 +81,11 @@ class KnowledgeBaseService:
                     tags,
                     severity,
                     resolution_time_minutes,
-                    1 - (embedding <=> :query_embedding::vector) AS similarity
+                    1 - (embedding <=> cast(:query_embedding as vector)) AS similarity
                 FROM past_incidents
                 WHERE embedding IS NOT NULL
-                    AND 1 - (embedding <=> :query_embedding::vector) >= :threshold
-                ORDER BY embedding <=> :query_embedding::vector
+                    AND 1 - (embedding <=> cast(:query_embedding as vector)) >= :threshold
+                ORDER BY embedding <=> cast(:query_embedding as vector)
                 LIMIT :top_k
                 """
             )
@@ -90,10 +103,7 @@ class KnowledgeBaseService:
             raise KnowledgeBaseError(f"Similarity search failed: {exc}") from exc
 
     async def add_resolved_incident(self, incident_id: str, resolution: str) -> None:
-        """
-        After an incident is resolved, copy it to past_incidents for future
-        similarity search.  Stub — implement full ETL as needed.
-        """
+        """Copy a resolved incident to past_incidents for future KB search (stub)."""
         logger.info(
             "past_incident_pending", incident_id=incident_id, note="ETL not yet implemented"
         )

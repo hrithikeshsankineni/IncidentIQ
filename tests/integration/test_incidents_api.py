@@ -14,14 +14,16 @@ class TestIncidentsCRUD:
     async def test_create_incident_returns_201(
         self, client: AsyncClient, incident_payload: dict[str, Any]
     ) -> None:
-        with patch(
-            "incidentiq.services.incident_intake.IncidentIntakeService._enqueue_investigation"
-        ):
-            with patch(
+        with (
+            patch(
+                "incidentiq.services.incident_intake.IncidentIntakeService._enqueue_investigation"
+            ),
+            patch(
                 "incidentiq.services.knowledge_base.KnowledgeBaseService.embed_text",
-                return_value=[0.1] * 1536,
-            ):
-                response = await client.post("/api/v1/incidents/", json=incident_payload)
+                return_value=[0.1] * 384,
+            ),
+        ):
+            response = await client.post("/api/v1/incidents/", json=incident_payload)
 
         assert response.status_code == 201
         data = response.json()
@@ -30,9 +32,7 @@ class TestIncidentsCRUD:
         assert data["status"] == "open"
         assert "id" in data
 
-    async def test_create_incident_missing_required_fields(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_create_incident_missing_required_fields(self, client: AsyncClient) -> None:
         response = await client.post("/api/v1/incidents/", json={"title": "oops"})
         assert response.status_code == 422
 
@@ -52,14 +52,16 @@ class TestIncidentsCRUD:
     async def test_create_and_retrieve_incident(
         self, client: AsyncClient, incident_payload: dict[str, Any]
     ) -> None:
-        with patch(
-            "incidentiq.services.incident_intake.IncidentIntakeService._enqueue_investigation"
-        ):
-            with patch(
+        with (
+            patch(
+                "incidentiq.services.incident_intake.IncidentIntakeService._enqueue_investigation"
+            ),
+            patch(
                 "incidentiq.services.knowledge_base.KnowledgeBaseService.embed_text",
-                return_value=[0.1] * 1536,
-            ):
-                create_resp = await client.post("/api/v1/incidents/", json=incident_payload)
+                return_value=[0.1] * 384,
+            ),
+        ):
+            create_resp = await client.post("/api/v1/incidents/", json=incident_payload)
 
         assert create_resp.status_code == 201
         incident_id = create_resp.json()["id"]
@@ -71,14 +73,16 @@ class TestIncidentsCRUD:
     async def test_update_incident_status(
         self, client: AsyncClient, incident_payload: dict[str, Any]
     ) -> None:
-        with patch(
-            "incidentiq.services.incident_intake.IncidentIntakeService._enqueue_investigation"
-        ):
-            with patch(
+        with (
+            patch(
+                "incidentiq.services.incident_intake.IncidentIntakeService._enqueue_investigation"
+            ),
+            patch(
                 "incidentiq.services.knowledge_base.KnowledgeBaseService.embed_text",
-                return_value=[0.1] * 1536,
-            ):
-                create_resp = await client.post("/api/v1/incidents/", json=incident_payload)
+                return_value=[0.1] * 384,
+            ),
+        ):
+            create_resp = await client.post("/api/v1/incidents/", json=incident_payload)
 
         incident_id = create_resp.json()["id"]
         patch_resp = await client.patch(

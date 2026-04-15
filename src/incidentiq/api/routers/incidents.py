@@ -6,7 +6,6 @@ from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import func, select
 
 from incidentiq.api.deps import DBSession
-from incidentiq.core.exceptions import NotFoundError
 from incidentiq.core.logging import get_logger
 from incidentiq.db.models import Incident, IncidentStatus
 from incidentiq.schemas.incidents import (
@@ -26,6 +25,7 @@ async def create_incident(payload: IncidentCreate, db: DBSession) -> IncidentRes
     """Ingest a new incident and trigger investigation."""
     svc = IncidentIntakeService(db)
     incident = await svc.ingest(payload)
+    await db.refresh(incident)
     logger.info("incident_created", incident_id=str(incident.id), severity=incident.severity)
     return IncidentResponse.model_validate(incident)
 

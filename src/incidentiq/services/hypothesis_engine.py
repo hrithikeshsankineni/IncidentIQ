@@ -1,10 +1,10 @@
-"""Hypothesis generation and scoring engine."""
+"""Hypothesis generation and scoring engine — powered by Groq (free tier)."""
 
 import re
 import uuid
-from typing import Any
+from typing import cast
 
-from openai import AsyncOpenAI
+from groq import AsyncGroq
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,10 +27,10 @@ class HypothesisEngine:
 
     async def generate(self, incident_id: uuid.UUID) -> list[Hypothesis]:
         """
-        Generate hypotheses for an incident using LLM + KB context:
-        1. Load incident + evidence
+        Generate hypotheses for an incident using Groq LLM + KB context:
+        1. Load incident + current evidence
         2. Search knowledge base for similar past incidents
-        3. Call LLM to generate ranked hypotheses
+        3. Call Groq to generate ranked hypotheses
         4. Parse and persist
         """
         incident = await self._load_incident(incident_id)
@@ -46,7 +46,7 @@ class HypothesisEngine:
             num_hypotheses=self._num_hypotheses,
         )
 
-        raw_hypotheses = await self._call_llm(prompt)
+        raw_hypotheses = await self._call_groq(prompt)
         hypotheses = self._parse_hypotheses(raw_hypotheses, incident_id)
 
         for h in hypotheses:
@@ -61,20 +61,13 @@ class HypothesisEngine:
         return hypotheses
 
     async def rescore(self, hypothesis_id: uuid.UUID, new_evidence: str) -> Hypothesis:
-        """
-        Rescore a hypothesis given new evidence using LLM.
-        Stub — implement as a targeted LLM call updating confidence_score.
-        """
-        result = await self._db.execute(
-            select(Hypothesis).where(Hypothesis.id == hypothesis_id)
-        )
+        """Rescore a hypothesis given new evidence (stub for future implementation)."""
+        result = await self._db.execute(select(Hypothesis).where(Hypothesis.id == hypothesis_id))
         hypothesis = result.scalar_one_or_none()
         if hypothesis is None:
             raise NotFoundError(f"Hypothesis {hypothesis_id} not found")
-
-        # TODO: call LLM with new evidence to update confidence
         logger.info("hypothesis_rescore_stub", hypothesis_id=str(hypothesis_id))
-        return hypothesis
+        return cast(Hypothesis, hypothesis)
 
     # ---------------------------------------------------------------------------
     # Private helpers
@@ -85,7 +78,7 @@ class HypothesisEngine:
         incident = result.scalar_one_or_none()
         if incident is None:
             raise NotFoundError(f"Incident {incident_id} not found")
-        return incident
+        return cast(Incident, incident)
 
     async def _build_evidence_summary(self, incident_id: uuid.UUID) -> str:
         result = await self._db.execute(
@@ -97,40 +90,48 @@ class HypothesisEngine:
         items = result.scalars().all()
         if not items:
             return ""
-        lines = [f"- [{e.source}] {e.content[:200]}" for e in items]
-        return "\n".join(lines)
+        return "\n".join(f"- [{e.source}] {e.content[:200]}" for e in items)
 
     async def _fetch_similar_incidents(self, incident: Incident) -> str:
         if incident.embedding is None:
             return ""
         try:
-            similar = await self._kb.search_similar_incidents(incident.embedding, top_k=3)
+            # Use a nested savepoint so a search failure never aborts the outer
+            # transaction that will later persist the hypotheses.
+            async with self._db.begin_nested():
+                similar = await self._kb.search_similar_incidents(incident.embedding, top_k=3)
             if not similar:
                 return ""
-            lines = [
+            return "\n".join(
                 f"- {s['title']} (similarity: {s['similarity']:.2f}): {s['root_cause']}"
                 for s in similar
-            ]
-            return "\n".join(lines)
+            )
         except Exception as exc:
             logger.warning("kb_search_failed", error=str(exc))
             return ""
 
-    async def _call_llm(self, prompt: str) -> str:
-        client = AsyncOpenAI(api_key=self._settings.openai_api_key)
+    async def _call_groq(self, prompt: str) -> str:
+        client = AsyncGroq(api_key=self._settings.groq_api_key)
         response = await client.chat.completions.create(
-            model=self._settings.openai_model,
+            model=self._settings.groq_model,
             temperature=self._settings.agent_temperature,
             messages=[{"role": "user", "content": prompt}],
+            max_tokens=3000,
         )
         return response.choices[0].message.content or ""
 
     def _parse_hypotheses(self, raw: str, incident_id: uuid.UUID) -> list[Hypothesis]:
-        """Parse LLM output into Hypothesis ORM objects."""
-        hypotheses: list[Hypothesis] = []
-        blocks = re.split(r"HYPOTHESIS\s*\[\d+\]:", raw, flags=re.IGNORECASE)
+        """Parse structured LLM output into Hypothesis ORM objects.
 
-        for block in blocks[1:]:  # skip preamble
+        Handles both formats the model may return:
+          - HYPOTHESIS [1]:  (prompted format)
+          - HYPOTHESIS 1:    (model occasionally drops brackets)
+        """
+        hypotheses: list[Hypothesis] = []
+        # Match "HYPOTHESIS [N]:" or "HYPOTHESIS N:" — both are valid
+        blocks = re.split(r"HYPOTHESIS\s*\[?\d+\]?\s*:", raw, flags=re.IGNORECASE)
+
+        for block in blocks[1:]:  # skip preamble before first hypothesis
             desc_match = re.search(r"Description:\s*(.+?)(?=Rationale:|$)", block, re.DOTALL)
             rat_match = re.search(r"Rationale:\s*(.+?)(?=Confidence:|$)", block, re.DOTALL)
             conf_match = re.search(r"Confidence:\s*([\d.]+)", block)

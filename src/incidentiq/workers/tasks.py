@@ -53,7 +53,7 @@ def _run_async(coro: object) -> object:
     soft_time_limit=600,
     time_limit=660,
 )
-def run_investigation_task(self: object, incident_id: str) -> dict[str, str]:  # type: ignore[misc]
+def run_investigation_task(self: object, incident_id: str) -> dict[str, str]:
     """Run a full investigation for the given incident ID."""
     logger.info(f"Starting investigation for incident {incident_id}")
 
@@ -72,7 +72,7 @@ def run_investigation_task(self: object, incident_id: str) -> dict[str, str]:  #
         return _run_async(_run())  # type: ignore[return-value]
     except Exception as exc:
         logger.error(f"Investigation failed for {incident_id}: {exc}")
-        raise self.retry(exc=exc)  # type: ignore[attr-defined]
+        raise self.retry(exc=exc) from exc  # type: ignore[attr-defined]
 
 
 @celery_app.task(
@@ -112,15 +112,11 @@ def embed_incident_task(incident_id: str) -> dict[str, str]:
 
         factory = get_session_factory()
         async with factory() as db:
-            result = await db.execute(
-                select(Incident).where(Incident.id == uuid.UUID(incident_id))
-            )
+            result = await db.execute(select(Incident).where(Incident.id == uuid.UUID(incident_id)))
             incident = result.scalar_one_or_none()
             if incident:
                 kb = KnowledgeBaseService(db)
-                embedding = await kb.embed_text(
-                    f"{incident.title}\n\n{incident.description}"
-                )
+                embedding = await kb.embed_text(f"{incident.title}\n\n{incident.description}")
                 incident.embedding = embedding
                 await db.commit()
         return {"status": "completed", "incident_id": incident_id}

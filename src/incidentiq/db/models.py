@@ -5,7 +5,6 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     JSON,
     DateTime,
@@ -15,13 +14,28 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    Uuid,
     func,
 )
-from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+try:
+    from pgvector.sqlalchemy import Vector as _PgVector
 
-class Base(DeclarativeBase):
+    _vector_type = _PgVector
+except ImportError:
+    _vector_type = None
+
+
+def _vector_column(dim: int) -> Any:
+    """Return a Vector column for Postgres or a plain JSON fallback for SQLite tests."""
+    if _vector_type is not None:
+        return _vector_type(dim)
+    # Fallback: store embeddings as JSON array in SQLite (tests only)
+    return JSON
+
+
+class Base(DeclarativeBase):  # type: ignore[misc]
     pass
 
 
@@ -88,7 +102,7 @@ class Incident(TimestampMixin, Base):
     __tablename__ = "incidents"
 
     id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+        Uuid(as_uuid=True, native_uuid=False), primary_key=True, default=uuid.uuid4
     )
     title: Mapped[str] = mapped_column(String(500), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
@@ -102,13 +116,9 @@ class Incident(TimestampMixin, Base):
     )
     affected_systems: Mapped[list[str]] = mapped_column(JSON, default=list)
     tags: Mapped[list[str]] = mapped_column(JSON, default=list)
-    metadata_: Mapped[dict[str, Any]] = mapped_column(
-        "metadata", JSON, default=dict
-    )
+    metadata_: Mapped[dict[str, Any]] = mapped_column("metadata", JSON, default=dict)
     # pgvector embedding of title + description for similarity search
-    embedding: Mapped[list[float] | None] = mapped_column(
-        Vector(1536), nullable=True
-    )
+    embedding: Mapped[list[float] | None] = mapped_column(_vector_column(384), nullable=True)
 
     # Relationships
     investigation_steps: Mapped[list["InvestigationStep"]] = relationship(
@@ -128,15 +138,15 @@ class InvestigationStep(TimestampMixin, Base):
     __tablename__ = "investigation_steps"
 
     id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+        Uuid(as_uuid=True, native_uuid=False), primary_key=True, default=uuid.uuid4
     )
     incident_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False
+        Uuid(as_uuid=True, native_uuid=False),
+        ForeignKey("incidents.id", ondelete="CASCADE"),
+        nullable=False,
     )
     step_number: Mapped[int] = mapped_column(Integer, nullable=False)
-    step_type: Mapped[StepType] = mapped_column(
-        Enum(StepType, name="step_type"), nullable=False
-    )
+    step_type: Mapped[StepType] = mapped_column(Enum(StepType, name="step_type"), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     tool_used: Mapped[str | None] = mapped_column(String(200), nullable=True)
     tool_input: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
@@ -152,16 +162,16 @@ class Hypothesis(TimestampMixin, Base):
     __tablename__ = "hypotheses"
 
     id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+        Uuid(as_uuid=True, native_uuid=False), primary_key=True, default=uuid.uuid4
     )
     incident_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False
+        Uuid(as_uuid=True, native_uuid=False),
+        ForeignKey("incidents.id", ondelete="CASCADE"),
+        nullable=False,
     )
     description: Mapped[str] = mapped_column(Text, nullable=False)
     rationale: Mapped[str] = mapped_column(Text, nullable=False)
-    confidence_score: Mapped[float] = mapped_column(
-        Float, nullable=False, default=0.0
-    )
+    confidence_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     status: Mapped[HypothesisStatus] = mapped_column(
         Enum(HypothesisStatus, name="hypothesis_status"),
         nullable=False,
@@ -179,24 +189,20 @@ class EvidenceItem(TimestampMixin, Base):
     __tablename__ = "evidence_items"
 
     id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+        Uuid(as_uuid=True, native_uuid=False), primary_key=True, default=uuid.uuid4
     )
     incident_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False
+        Uuid(as_uuid=True, native_uuid=False),
+        ForeignKey("incidents.id", ondelete="CASCADE"),
+        nullable=False,
     )
     source: Mapped[str] = mapped_column(String(500), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    evidence_type: Mapped[str] = mapped_column(
-        String(100), nullable=False, default="generic"
-    )
+    evidence_type: Mapped[str] = mapped_column(String(100), nullable=False, default="generic")
     relevance_score: Mapped[float | None] = mapped_column(Float, nullable=True)
-    metadata_: Mapped[dict[str, Any]] = mapped_column(
-        "metadata", JSON, default=dict
-    )
+    metadata_: Mapped[dict[str, Any]] = mapped_column("metadata", JSON, default=dict)
     # pgvector embedding for semantic evidence retrieval
-    embedding: Mapped[list[float] | None] = mapped_column(
-        Vector(1536), nullable=True
-    )
+    embedding: Mapped[list[float] | None] = mapped_column(_vector_column(384), nullable=True)
 
     incident: Mapped["Incident"] = relationship(back_populates="evidence_items")
 
@@ -207,7 +213,7 @@ class PastIncident(TimestampMixin, Base):
     __tablename__ = "past_incidents"
 
     id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+        Uuid(as_uuid=True, native_uuid=False), primary_key=True, default=uuid.uuid4
     )
     title: Mapped[str] = mapped_column(String(500), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
@@ -220,10 +226,6 @@ class PastIncident(TimestampMixin, Base):
     tags: Mapped[list[str]] = mapped_column(JSON, default=list)
     resolution_time_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     postmortem_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
-    metadata_: Mapped[dict[str, Any]] = mapped_column(
-        "metadata", JSON, default=dict
-    )
+    metadata_: Mapped[dict[str, Any]] = mapped_column("metadata", JSON, default=dict)
     # pgvector embedding for KB similarity search
-    embedding: Mapped[list[float] | None] = mapped_column(
-        Vector(1536), nullable=True
-    )
+    embedding: Mapped[list[float] | None] = mapped_column(_vector_column(384), nullable=True)

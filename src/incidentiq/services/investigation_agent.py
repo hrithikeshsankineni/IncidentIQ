@@ -1,8 +1,7 @@
 """Investigation agent service — orchestrates the LangGraph agent loop."""
 
 import uuid
-from datetime import datetime, timezone
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -86,9 +85,9 @@ class InvestigationAgentService:
     async def get_summary(self, incident_id: uuid.UUID) -> InvestigationSummary:
         """Aggregate summary across steps, evidence, and hypotheses."""
         steps_result = await self._db.execute(
-            select(func.count()).select_from(InvestigationStep).where(
-                InvestigationStep.incident_id == incident_id
-            )
+            select(func.count())
+            .select_from(InvestigationStep)
+            .where(InvestigationStep.incident_id == incident_id)
         )
         total_steps = steps_result.scalar_one()
 
@@ -100,9 +99,9 @@ class InvestigationAgentService:
         total_tokens = tokens_result.scalar_one()
 
         evidence_result = await self._db.execute(
-            select(func.count()).select_from(EvidenceItem).where(
-                EvidenceItem.incident_id == incident_id
-            )
+            select(func.count())
+            .select_from(EvidenceItem)
+            .where(EvidenceItem.incident_id == incident_id)
         )
         evidence_count = evidence_result.scalar_one()
 
@@ -115,9 +114,9 @@ class InvestigationAgentService:
         top_hypothesis = hypothesis_result.scalar_one_or_none()
 
         hyp_count_result = await self._db.execute(
-            select(func.count()).select_from(Hypothesis).where(
-                Hypothesis.incident_id == incident_id
-            )
+            select(func.count())
+            .select_from(Hypothesis)
+            .where(Hypothesis.incident_id == incident_id)
         )
         hyp_count = hyp_count_result.scalar_one()
 
@@ -128,24 +127,18 @@ class InvestigationAgentService:
             total_tokens_used=total_tokens,
             evidence_count=evidence_count,
             hypothesis_count=hyp_count,
-            top_hypothesis_confidence=top_hypothesis.confidence_score
-            if top_hypothesis
-            else None,
+            top_hypothesis_confidence=top_hypothesis.confidence_score if top_hypothesis else None,
             status=incident.status,
         )
 
     async def _load_incident(self, incident_id: uuid.UUID) -> Incident:
-        result = await self._db.execute(
-            select(Incident).where(Incident.id == incident_id)
-        )
+        result = await self._db.execute(select(Incident).where(Incident.id == incident_id))
         incident = result.scalar_one_or_none()
         if incident is None:
             raise NotFoundError(f"Incident {incident_id} not found")
-        return incident
+        return cast(Incident, incident)
 
-    async def _persist_steps(
-        self, incident_id: uuid.UUID, messages: list[Any]
-    ) -> None:
+    async def _persist_steps(self, incident_id: uuid.UUID, messages: list[Any]) -> None:
         """Convert LangGraph messages into InvestigationStep records."""
         from langchain_core.messages import AIMessage, ToolMessage
 

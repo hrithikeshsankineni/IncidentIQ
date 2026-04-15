@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from logging.config import fileConfig
 
-from alembic import context
+from alembic import context  # type: ignore[attr-defined]
+from dotenv import load_dotenv
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 # Import all models so Alembic can auto-generate migrations
-from incidentiq.db.models import Base  # noqa: F401
+from incidentiq.db.models import Base
+
+load_dotenv()
 
 config = context.config
-fileConfig(config.config_file_name)  # type: ignore[arg-type]
+database_url = os.getenv("DATABASE_URL") or config.get_main_option("sqlalchemy.url")
+config.set_main_option("sqlalchemy.url", database_url)
+fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
 

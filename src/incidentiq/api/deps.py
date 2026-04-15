@@ -26,4 +26,4 @@ async def get_redis() -> aioredis.Redis:  # type: ignore[type-arg]
     return _redis_client
 
 
-RedisClient = Annotated[aioredis.Redis, Depends(get_redis)]  # type: ignore[type-arg]
+RedisClient = Annotated[aioredis.Redis, Depends(get_redis)]
